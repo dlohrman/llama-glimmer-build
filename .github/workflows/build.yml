@@ -1,0 +1,54 @@
+name: Build llama.cpp for RX 6800 (Windows, Vulkan)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/build.yml']
+
+permissions:
+  contents: write
+
+env:
+  # Fixed, reviewed commit of zcomputerwiz/llama.cpp, branch vulkan-muse-dflash2.
+  SOURCE_COMMIT: defbbec6d1c4f45a6852aad94ee80b999b328c82
+  VULKAN_VERSION: 1.4.357.0
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - name: Get the source
+        uses: actions/checkout@v6
+        with:
+          repository: zcomputerwiz/llama.cpp
+          ref: ${{ env.SOURCE_COMMIT }}
+          persist-credentials: false
+
+      - name: Install Vulkan SDK
+        run: |
+          curl.exe --fail -o $env:RUNNER_TEMP/VulkanSDK-Installer.exe -L "https://sdk.lunarg.com/sdk/download/${env:VULKAN_VERSION}/windows/vulkansdk-windows-X64-${env:VULKAN_VERSION}.exe"
+          & "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" --accept-licenses --default-answer --confirm-command install
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\${env:VULKAN_VERSION}"
+
+      - name: Build
+        run: |
+          cmake -S . -B build -DGGML_VULKAN=ON -DGGML_NATIVE=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          cmake --build build --config Release --target llama-server llama-bench -j 4
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Check and pack
+        run: |
+          .\build\bin\Release\llama-server.exe --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Copy-Item LICENSE .\build\bin\Release\
+          7z a llama-glimmer-win-vulkan-x64.zip .\build\bin\Release\*
+          (Get-FileHash llama-glimmer-win-vulkan-x64.zip -Algorithm SHA256).Hash.ToLower() | Tee-Object SHA256.txt
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "build-${{ github.run_number }}" llama-glimmer-win-vulkan-x64.zip SHA256.txt --title "zcomputerwiz/llama.cpp defbbec (Windows x64, Vulkan)" --notes "Unmodified build of commit ${{ env.SOURCE_COMMIT }}. MIT license."
